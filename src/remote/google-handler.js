@@ -28,7 +28,7 @@ async function cookieKey(env) {
 
 const SERVER_INFO = {
   name: "Pulse Health MCP",
-  description: "Private, read-only access to your Google Health data (Fitbit): sleep, HRV, resting heart rate, heart rate, SpO2, breathing rate, skin temperature, activity, workouts, VO2max and profile (age, sex). When Claude calls a tool, the data is fetched from Google, scored and sent to Claude (Anthropic). Stored: an encrypted sign-in token and an encrypted cache of past days' minute heart rate (unreadable without your sign-in, expires after 120 days). Unofficial; not affiliated with Google, Fitbit or WHOOP. Not a medical device.",
+  description: "Private, read-only access to your Google Health data (Fitbit): sleep, HRV, resting heart rate, heart rate, SpO2, breathing rate, skin temperature, activity, workouts, VO2max, nutrition and hydration (e.g. from MacroFactor) and profile (age, sex). When Claude calls a tool, the data is fetched from Google, scored and sent to Claude (Anthropic). Stored: an encrypted sign-in token and an encrypted cache of past days' minute heart rate (unreadable without your sign-in, expires after 120 days). Unofficial; not affiliated with Google, Fitbit or WHOOP. Not a medical device.",
 };
 
 const page = (title, body, status = 200) =>
@@ -66,7 +66,7 @@ app.get("/privacy", () =>
   page(
     "Privacy policy",
     `<p><b>Who uses it.</b> This is a personal, non-commercial server used by one person, its owner. Sign-in is refused for every other Google account.</p>` +
-      `<p><b>What it reads.</b> With the owner's consent it reads, read-only, Google Health data: sleep, activity and fitness, health metrics and measurements, and profile (age, sex). It never writes or deletes data.</p>` +
+      `<p><b>What it reads.</b> With the owner's consent it reads, read-only, Google Health data: sleep, activity and fitness, health metrics and measurements, nutrition and hydration, and profile (age, sex). It never writes or deletes data.</p>` +
       `<p><b>Where data goes.</b> Data is fetched from Google only when the owner's Claude client calls a tool, is scored on this server and is returned to that client (Claude, by Anthropic). It is not sold, shared, used for advertising or used to train models by this server.</p>` +
       `<p><b>What is stored.</b> An encrypted Google sign-in token, and an encrypted cache of past days' minute heart rate that expires after 120 days and can only be decrypted with the owner's sign-in. Both live in Cloudflare Workers KV.</p>` +
       `<p><b>Revoking access.</b> Remove the app at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> or disconnect the connector in Claude; the token then stops working and the cache becomes unreadable.</p>` +

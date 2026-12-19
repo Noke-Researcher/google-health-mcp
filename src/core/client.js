@@ -7,12 +7,14 @@ export const API_BASE = "https://health.googleapis.com/v4/users/me";
 
 // Minimal read-only set for the Pulse-style scores (sleep, HR/HRV/SpO2/temperature,
 // activity, exercise, VO2max) plus profile (age and sex for HRmax and Pulse Age).
-// Nutrition, ECG, irregular rhythm, mindfulness and location were dropped on purpose.
+// ECG, irregular rhythm, mindfulness and location were dropped on purpose.
 export const SCOPES = [
   "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
   "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
   "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
   "https://www.googleapis.com/auth/googlehealth.profile.readonly",
+  // Nutrition and hydration (e.g. MacroFactor through Health Connect), read-only.
+  "https://www.googleapis.com/auth/googlehealth.nutrition.readonly",
 ];
 
 export class AuthError extends Error {}

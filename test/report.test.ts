@@ -6,12 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { dailyReport, trends, type ReportContext } from "../src/pulse/report.ts";
 import { addDays, dayRange } from "../src/pulse/scoring.ts";
-import { AuthError } from "../src/core/client.js";
+import { ApiError, AuthError } from "../src/core/client.js";
 
 const TODAY = "2026-12-19";
 const civ = (d: string) => ({ year: +d.slice(0, 4), month: +d.slice(5, 7), day: +d.slice(8, 10) });
 
-function fakeClient(opts: { authFail?: boolean; dailyMax?: number; profile?: Record<string, unknown> } = {}) {
+function fakeClient(opts: { authFail?: boolean; dailyMax?: number; profile?: Record<string, unknown>; nutrition?: "logs" | "forbidden" } = {}) {
   const calls: string[] = [];
   const daily = (key: string, f: (d: string, i: number) => Record<string, unknown>, start: string, end: string) =>
     dayRange(start, end).map((d, i) => ({ [key]: { date: civ(d), ...f(d, i) } }));
@@ -47,6 +47,21 @@ function fakeClient(opts: { authFail?: boolean; dailyMax?: number; profile?: Rec
               metadata: { mainSleep: true },
             },
           }));
+        case "nutrition-log":
+        case "hydration-log":
+          if (opts.nutrition === "forbidden") throw new ApiError("Missing permission (403).", 403);
+          if (opts.nutrition !== "logs") return [];
+          // Shapes from developers.google.com/health/data-types/nutrition (NutritionLog / HydrationLog).
+          if (type === "hydration-log")
+            return [{ hydrationLog: { interval: { startTime: `${TODAY}T09:00:00Z`, endTime: `${TODAY}T09:01:00Z` }, amountConsumed: { milliliters: 500 } } }];
+          return [
+            { nutritionLog: { interval: { startTime: `${TODAY}T08:00:00Z`, endTime: `${TODAY}T08:10:00Z`, civilStartTime: { date: civ(TODAY) } }, mealType: "BREAKFAST",
+              energy: { kcal: 600 }, totalCarbohydrate: { grams: 70 }, totalFat: { grams: 15 },
+              nutrients: [{ nutrient: "PROTEIN", quantity: { grams: 40 } }, { nutrient: "DIETARY_FIBER", quantity: { grams: 8 } }, { nutrient: "SODIUM", quantity: { grams: 0.6 } }] } },
+            { nutritionLog: { interval: { startTime: `${TODAY}T13:00:00Z`, endTime: `${TODAY}T13:20:00Z` }, mealType: "LUNCH",
+              energy: { kcal: 800 }, totalCarbohydrate: { grams: 90 }, totalFat: { grams: 25 },
+              nutrients: [{ nutrient: "PROTEIN", quantity: { grams: 55 } }] } },
+          ];
         case "exercise":
           return [{ exercise: { interval: { startTime: `${TODAY}T08:00:00Z`, endTime: `${TODAY}T08:45:00Z` }, displayName: "Run", metricsSummary: { averageHeartRateBeatsPerMinute: "150" } } }];
         default: return [];
@@ -118,6 +133,28 @@ test("real profile shape: Google gives `age` (no birth date, no sex)", async () 
   assert.equal(rep.pulse_age.chrono_age, 34);
   assert.equal(rep.data_quality.profile_sources.age, "google_profile.age");
   assert.equal(rep.data_quality.profile_sources.sex, "missing");
+});
+
+test("nutrition: summed per day from logs; hidden when empty; missing permission is not an error", async () => {
+  const rep: any = await dailyReport(ctx(fakeClient({ nutrition: "logs" })));
+  assert.deepEqual(rep.nutrition.day, { kcal: 1400, protein_g: 95, carbs_g: 160, fat_g: 40, fiber_g: 8, sugar_g: null, sodium_mg: 600, water_ml: 500, logs: 2 });
+  assert.equal(rep.nutrition.mean_7d_logged_days.days_logged, 1);
+  assert.equal(rep.data_quality.nutrition_status, "ok");
+
+  const none: any = await dailyReport(ctx(fakeClient()));
+  assert.equal(none.nutrition, null);
+  assert.equal(none.data_quality.nutrition_status, "no_logs");
+
+  const forbidden: any = await dailyReport(ctx(fakeClient({ nutrition: "forbidden" })));
+  assert.equal(forbidden.status, "ok");
+  assert.equal(forbidden.nutrition, null);
+  assert.equal(forbidden.data_quality.nutrition_status, "missing_permission");
+
+  const t: any = await trends(ctx(fakeClient({ nutrition: "logs" })), 7);
+  assert.equal(t.series.at(-1).protein_g, 95);
+  assert.equal(t.series.at(-2).kcal, null);
+  assert.equal(t.averages.nutrition_logged_days.kcal, 1400);
+  assert.equal(t.data_quality.days_with_nutrition, 1);
 });
 
 test("get_daily_report is deterministic", async () => {

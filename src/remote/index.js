@@ -20,7 +20,7 @@ import { GoogleHandler } from "./google-handler.js";
 import { refreshGoogleToken } from "./google.js";
 
 const VERSION = "1.4.0-pulse.1";
-const EXTRA_TOOLS = ["health_workouts", "health_heart_rate_intraday", "health_activity", "health_body", "health_raw_data"];
+const EXTRA_TOOLS = ["health_workouts", "health_heart_rate_intraday", "health_activity", "health_body", "health_nutrition_and_hydration", "health_raw_data"];
 const REAUTH_HINT = "Reconnect the connector in Claude (Settings → Connectors → this connector → Disconnect, then Connect)";
 
 // Google access tokens cached per user for the life of this isolate (never persisted).
