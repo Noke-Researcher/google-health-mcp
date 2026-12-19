@@ -1,0 +1,33 @@
+name: pulse-reference
+
+# Manual only. Runs Pulse's original Swift engines on its demo data and uploads
+# the results, used as the fixture for test/pulse-reference.test.ts.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      TZ: Europe/Lisbon
+      PULSE_COMMIT: 1d67d7b26046ad51be8af6cf933a158b99bd192a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Luraxx/pulse
+          ref: ${{ env.PULSE_COMMIT }}
+          path: pulse-src
+      - name: Build and run the reference dumper
+        run: |
+          cp -R tools/pulse-reference pulse-src/Reference
+          cd pulse-src/Reference
+          swift run -c release pulse-reference "$GITHUB_WORKSPACE/pulse-reference.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-reference
+          path: pulse-reference.json

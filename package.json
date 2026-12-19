@@ -41,7 +41,7 @@
     "status": "node src/local/setup.js --status",
     "logout": "node src/local/setup.js --logout",
     "start": "node src/local/server.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js test/*.test.ts"
   },
   "engines": {
     "node": ">=20"

@@ -14,7 +14,7 @@ const fail = (e) => ({ isError: true, content: [{ type: "text", text: e?.message
  * @param opts.z              zod
  * @param opts.connectionInfo async () => extra fields for health_connection_status
  */
-export function registerTools(server, { client, z, connectionInfo = async () => ({}) }) {
+export function registerTools(server, { client, z, connectionInfo = async () => ({}), only = null }) {
   const TIME_ZONE = getTimeZone();
   const range = {
     start_date: z.string().optional().describe("First day, YYYY-MM-DD (inclusive). Default: 6 days before end_date."),
@@ -22,6 +22,7 @@ export function registerTools(server, { client, z, connectionInfo = async () => 
   };
 
   function tool(name, description, shape, handler) {
+    if (only && !only.includes(name)) return; // fork: register a chosen subset only
     server.registerTool(
       name,
       { description, inputSchema: z.object(shape), annotations: { readOnlyHint: true, openWorldHint: false } },

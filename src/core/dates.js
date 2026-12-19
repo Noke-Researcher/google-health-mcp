@@ -1,6 +1,6 @@
 // Civil-date helpers (YYYY-MM-DD strings, no time zone surprises).
 
-let TIME_ZONE = "Europe/Warsaw";
+let TIME_ZONE = "Europe/Lisbon";
 /** Time zone used for "today" and for displaying local times (IANA name). */
 export function setTimeZone(tz) {
   if (tz) {

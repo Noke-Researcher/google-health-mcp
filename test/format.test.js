@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDays, daysBetween, resolveRange, localMidnightIso, civilToString } from "../src/core/dates.js";
+import { addDays, daysBetween, resolveRange, localMidnightIso, civilToString, setTimeZone } from "../src/core/dates.js";
 import { formatSleep, formatRollup, formatWorkout } from "../src/core/format.js";
+
+// Upstream expectations are written for Warsaw; this fork's default is Lisbon.
+setTimeZone("Europe/Warsaw");
 
 test("date helpers", () => {
   assert.equal(addDays("2026-12-31", 1), "2027-01-01");

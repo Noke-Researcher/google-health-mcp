@@ -1,0 +1,57 @@
+Pulse Health MCP (fork of google-health-mcp)
+
+This repository is a fork of google-health-mcp by Stas Nowaczyk
+(https://github.com/stasnowaczyk/google-health-mcp), licensed under the MIT
+License (see LICENSE).
+
+--------------------------------------------------------------------------------
+Pulse (Apache License 2.0)
+
+src/pulse/scoring.ts contains a TypeScript port of the metric engines of Pulse:
+
+  Pulse
+  Copyright 2026 Luraxx (https://github.com/Luraxx)
+  Source: https://github.com/Luraxx/pulse
+  Commit: 1d67d7b26046ad51be8af6cf933a158b99bd192a
+  Files ported: Core/Metrics/Stats.swift, RecoveryEngine.swift, StrainEngine.swift,
+                SleepEngine.swift, AgeEngine.swift (and SyncEngine.swift helpers
+                removeSpikes and the resting-HR fallback)
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not
+  use these files except in compliance with the License. You may obtain a copy
+  of the License at http://www.apache.org/licenses/LICENSE-2.0
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+Modifications made in the port (Apache-2.0 section 4(b)):
+  - Translated from Swift to TypeScript; times are epoch milliseconds.
+  - Pulse Age uses a measured VO2max only by default (the HRmax/HRrest
+    estimate of Uth 2004 is available but switched off).
+  - Skin temperature comes from Google Health's daily-sleep-temperature-derivations.
+  - HRmax for the strain zones: the higher of the HUNT formula (211 - 0.64 x age;
+    Nes et al., Scand J Med Sci Sports 2013;23:697-704) and a robust observed
+    maximum (second-highest daily maximum of the last 56 days). Pulse's Tanaka
+    formula is still available (HRMAX_FORMULA=tanaka).
+  - Added: Plews HRV traffic light (7-day mean of lnRMSSD vs. 60-day mean
+    +/- 0.5 SD) and the 7-day coefficient of variation of lnRMSSD.
+
+Pulse's own NOTICE, reproduced:
+
+  Pulse
+  Copyright 2026 Luraxx (https://github.com/Luraxx)
+
+  Trademarks: WHOOP is a trademark of WHOOP, Inc. Google, Fitbit, Fitbit Air and
+  Google Health are trademarks of Google LLC. This project is an independent,
+  non-commercial hobby project. It is NOT affiliated with, endorsed by,
+  sponsored by, or connected to WHOOP, Inc., Google LLC, or Fitbit.
+
+  Scientific references: the metric methodology is derived from publicly
+  published research (FRIEND registry / Kaminsky 2015; Mandsager, JAMA Netw
+  Open 2018; Uth 2004; Zhang, CMAJ 2016; Tanaka 2001; Karvonen).
+
+Additional reference for the additions of this fork:
+  Plews DJ, Laursen PB, Kilding AE, Buchheit M. Heart rate variability in
+  elite triathletes, is variation in variability the key to effective training?
+  Eur J Appl Physiol 2012;112:3729-41. / Plews et al., Int J Sports Physiol
+  Perform 2013;8:688-91.

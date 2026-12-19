@@ -1,19 +1,27 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "google-health-mcp",
+  "name": "pulse-health-mcp",
   "main": "src/remote/index.js",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    // IANA time zone used for "today" and for local times.
-    "TIME_ZONE": "Europe/Warsaw"
+    // IANA time zone used for "today", for assigning nights to days and for local times.
+    "TIME_ZONE": "Europe/Lisbon"
   },
-  // Secrets (set with `npx wrangler secret put NAME` or in the dashboard):
+  // Secrets (set with `npx wrangler secret put NAME`, never in this file):
   //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
-  // Optional secrets:
-  //   ALLOWED_EMAILS         comma-separated Google accounts allowed to sign in (recommended)
-  //   COOKIE_ENCRYPTION_KEY  key for consent cookies (derived from the client secret if unset)
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  //   ALLOWED_EMAILS         REQUIRED: comma-separated Google accounts allowed to sign in
+  //   COOKIE_ENCRYPTION_KEY  key for consent cookies (random, 32+ bytes)
+  // Optional secrets (only used when the Google profile does not provide them):
+  //   PROFILE_BIRTH_DATE     YYYY-MM-DD, for age (HRmax, Pulse Age)
+  //   PROFILE_SEX            male | female
+  //   MAX_HR                 measured maximum heart rate in bpm (overrides HUNT formula / observed peak)
+  //   HRMAX_FORMULA          hunt (default) | tanaka
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV" },
+    // Encrypted cache of past days (key derived from your Google grant; unreadable without it).
+    { "binding": "PULSE_CACHE" }
+  ],
   "observability": { "enabled": true },
   "dev": { "port": 8788 }
 }

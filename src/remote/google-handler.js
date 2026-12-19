@@ -27,8 +27,8 @@ async function cookieKey(env) {
 }
 
 const SERVER_INFO = {
-  name: "Google Health MCP",
-  description: "Read-only access to your Google Health data (Fitbit, Pixel Watch): sleep, HRV, resting heart rate, activity, heart-rate zones, SpO2, breathing rate and workouts. When you ask Claude a question, the matching data is fetched from Google and sent to Claude (Anthropic) to answer it. Nothing is stored except an encrypted sign-in token. By approving and signing in with Google you consent to this. Unofficial; not affiliated with Google. Not a medical device.",
+  name: "Pulse Health MCP",
+  description: "Private, read-only access to your Google Health data (Fitbit): sleep, HRV, resting heart rate, heart rate, SpO2, breathing rate, skin temperature, activity, workouts, VO2max and profile (age, sex). When Claude calls a tool, the data is fetched from Google, scored and sent to Claude (Anthropic). Stored: an encrypted sign-in token and an encrypted cache of past days' minute heart rate (unreadable without your sign-in, expires after 120 days). Unofficial; not affiliated with Google, Fitbit or WHOOP. Not a medical device.",
 };
 
 const page = (title, body, status = 200) =>
@@ -39,7 +39,8 @@ const page = (title, body, status = 200) =>
   );
 
 function checkConfig(env) {
-  const missing = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"].filter((k) => !env[k]);
+  // ALLOWED_EMAILS is mandatory in this fork: without it the server refuses every sign-in.
+  const missing = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ALLOWED_EMAILS"].filter((k) => !env[k]);
   if (!env.OAUTH_KV) missing.push("OAUTH_KV (KV binding)");
   return missing.length ? page("Setup incomplete", `<p>Missing Worker secrets: <code>${missing.join(", ")}</code>. See the README.</p>`, 500) : null;
 }
@@ -132,8 +133,9 @@ app.get("/callback", async (c) => {
   }
 
   const allowed = (c.env.ALLOWED_EMAILS || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (allowed.length && !allowed.includes(String(user.email).toLowerCase())) {
-    return page("Access denied", `<p>The Google account <b>${user.email}</b> is not allowed to use this server.</p>`, 403);
+  // Fail closed: an empty or missing ALLOWED_EMAILS lets nobody in.
+  if (!user.email_verified || !allowed.includes(String(user.email).toLowerCase())) {
+    return page("Access denied", "<p>This Google account is not allowed to use this server.</p>", 403);
   }
   if (!tokens.refresh_token) {
     return page("Sign-in incomplete", "<p>Google did not return a refresh token. Remove this app's access at <a href=\"https://myaccount.google.com/permissions\">myaccount.google.com/permissions</a> and connect again.</p>", 400);
