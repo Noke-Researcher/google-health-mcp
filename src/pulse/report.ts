@@ -105,7 +105,7 @@ function plewsOut(load: LoadResult, d: string) {
 }
 
 function pulseAgeFor(load: LoadResult, sleep: Record<string, SleepAnalysis>, d: string, profile: Profile, age: number | null, maxHR: MaxHR) {
-  if (age === null) return { value: null, reason: "idade desconhecida (sem data de nascimento no perfil Google nem no segredo PROFILE_BIRTH_DATE)" };
+  if (age === null) return { value: null, reason: "idade desconhecida (o perfil Google não a deu e o segredo PROFILE_BIRTH_DATE não está definido)" };
   const win = dayRange(addDays(d, -29), d).map((k) => load.days[k]).filter(Boolean);
   const nums = (f: (x: DayRecord) => number | null | undefined) => win.map(f).filter((v): v is number => typeof v === "number");
   const res = computePulseAge({
@@ -181,7 +181,7 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
   ]);
   if (load.authError) return reconnect({ date: d });
 
-  const age = ageOn(profile.birthDate, d);
+  const age = ageOn(profile.birthDate, d) ?? profile.age;
   const plan = planFor(ctx, d, d, [], 0);
   const maxHR = resolveMaxHR(load, profile, age, d, ctx.env);
   const { strain, strainRhrSource, sleep } = computeAll(load, ctx, maxHR, age, plan.sleepFrom, d);
@@ -204,6 +204,7 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
     schema: REPORT_SCHEMA,
     date: d,
     time_zone: ctx.tz,
+    ...(rec ? {} : { recovery_reason: "sem VFC, FC de repouso nem sono para este dia: a Fitbit tem de ser usada a dormir (precisa de 5 noites para sair de calibração)" }),
     recovery: rec && {
       score: rec.score,
       zone: rec.zone,
@@ -301,7 +302,7 @@ export async function trends(ctx: ReportContext, days: number) {
   ]);
   if (load.authError) return reconnect({ range: [from, to] });
 
-  const age = ageOn(profile.birthDate, to);
+  const age = ageOn(profile.birthDate, to) ?? profile.age;
   const maxHR = resolveMaxHR(load, profile, age, to, ctx.env);
   const { strain, sleep } = computeAll(load, ctx, maxHR, age, addDays(from, -28), to);
 
@@ -369,8 +370,10 @@ export async function trends(ctx: ReportContext, days: number) {
       days_with_hrv: series.filter((x) => x.hrv_rmssd_ms !== null).length,
       strain_from_minute_hr: series.length - fallbackDays.length,
       strain_fallback_days: fallbackDays,
+      strain_days_without_minute_hr: fallbackDays.filter((d) => !load.hrSkipped.includes(d)),
+      strain_days_skipped_budget: fallbackDays.filter((d) => load.hrSkipped.includes(d)),
       strain_note: fallbackDays.length
-        ? `Ritmo cardíaco por minuto só é descarregado para ${TRENDS_HR_BUDGET} dias por pedido (limite do plano gratuito da Cloudflare); os dias já descarregados ficam em cache encriptada. Os restantes usam o método de recurso do Pulse (treinos + passos). Repetir o pedido completa mais dias.`
+        ? `Dias sem ritmo cardíaco por minuto usam o método de recurso do Pulse (treinos + passos).${load.hrSkipped.length ? ` ${load.hrSkipped.length} dia(s) não foram descarregados porque cada pedido só busca ${TRENDS_HR_BUDGET} dias (limite do plano gratuito da Cloudflare); ficam em cache encriptada, por isso repetir o pedido completa-os.` : ""}`
         : null,
       partial_last_day: true,
       profile_sources: profile.source,

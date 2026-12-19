@@ -11,7 +11,7 @@ import { AuthError } from "../src/core/client.js";
 const TODAY = "2026-12-19";
 const civ = (d: string) => ({ year: +d.slice(0, 4), month: +d.slice(5, 7), day: +d.slice(8, 10) });
 
-function fakeClient(opts: { authFail?: boolean; dailyMax?: number } = {}) {
+function fakeClient(opts: { authFail?: boolean; dailyMax?: number; profile?: Record<string, unknown> } = {}) {
   const calls: string[] = [];
   const daily = (key: string, f: (d: string, i: number) => Record<string, unknown>, start: string, end: string) =>
     dayRange(start, end).map((d, i) => ({ [key]: { date: civ(d), ...f(d, i) } }));
@@ -20,7 +20,7 @@ function fakeClient(opts: { authFail?: boolean; dailyMax?: number } = {}) {
     async request(path: string) {
       calls.push(path);
       if (opts.authFail) throw new AuthError("Google Health access expired or was revoked.");
-      return { birthDate: civ("1992-05-10"), sex: "MALE" };
+      return opts.profile ?? { birthDate: civ("1992-05-10"), sex: "MALE" };
     },
     async listPoints(type: string, _k: string, s: string, e: string) {
       calls.push(`list:${type}`);
@@ -108,6 +108,16 @@ test("HRmax: observed peak above the formula wins; Tanaka on request; secret ove
   const fixed: any = await dailyReport({ ...ctx(fakeClient({ dailyMax: 196 })), env: { MAX_HR: "191" } });
   assert.equal(fixed.strain.hr_max_used, 191);
   assert.equal(fixed.strain.hr_max_source, "worker_secret");
+});
+
+test("real profile shape: Google gives `age` (no birth date, no sex)", async () => {
+  // Shape seen on a real account, 2026-12-19.
+  const rep: any = await dailyReport(ctx(fakeClient({ profile: { name: "users/1/profile", age: 34, membershipStartDate: civ("2023-12-25") } })));
+  assert.equal(rep.strain.hr_max_used, 189.2);
+  assert.equal(rep.strain.hr_max_source, "hunt_formula");
+  assert.equal(rep.pulse_age.chrono_age, 34);
+  assert.equal(rep.data_quality.profile_sources.age, "google_profile.age");
+  assert.equal(rep.data_quality.profile_sources.sex, "missing");
 });
 
 test("get_daily_report is deterministic", async () => {

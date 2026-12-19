@@ -17,9 +17,11 @@ export interface HealthClient {
 
 export interface Profile {
   birthDate: string | null;
+  /** Whole years as reported by the Google profile (it gives `age`, not a birth date). */
+  age: number | null;
   sex: "male" | "female" | "unspecified";
   maxHR: number | null;
-  source: { birthDate: string; sex: string; maxHR: string };
+  source: { birthDate: string; age: string; sex: string; maxHR: string };
 }
 
 export interface LoadResult {
@@ -30,6 +32,8 @@ export interface LoadResult {
   sources: Record<string, string>;
   /** Days whose minute heart rate was loaded (from the API or the cache). */
   hrDays: string[];
+  /** Days skipped because the per-call request budget ran out (not missing data). */
+  hrSkipped: string[];
   authError: Error | null;
 }
 
@@ -235,6 +239,7 @@ export async function loadDays(client: HealthClient, plan: LoadPlan): Promise<Lo
 
   // Minute heart rate: cache first, then the API within the request budget.
   const hrDays: string[] = [];
+  const hrSkipped: string[] = [];
   let budget = plan.hrRequestBudget;
   for (const d of plan.hrDays) {
     if (!days[d] || authError) continue;
@@ -245,7 +250,10 @@ export async function loadDays(client: HealthClient, plan: LoadPlan): Promise<Lo
       hrDays.push(d);
       continue;
     }
-    if (budget <= 0) continue;
+    if (budget <= 0) {
+      hrSkipped.push(d);
+      continue;
+    }
     budget -= 1;
     try {
       const pts = await client.rollUp("heart-rate", localMidnightIso(d, tz), localMidnightIso(addDays(d, 1), tz), 60);
@@ -269,7 +277,7 @@ export async function loadDays(client: HealthClient, plan: LoadPlan): Promise<Lo
     }
   }
 
-  return { days, errors, sources, hrDays, authError };
+  return { days, errors, sources, hrDays, hrSkipped, authError };
 }
 
 /** Age, sex and HRmax: Google profile first, then the optional Worker secrets. */
@@ -290,10 +298,12 @@ export async function loadProfile(client: HealthClient, env: Record<string, any>
   const envMax = num(env.MAX_HR);
   const profile: Profile = {
     birthDate: apiBirth ?? (env.PROFILE_BIRTH_DATE || null),
+    age: num(p.age),
     sex: apiSex ? sexFrom(apiSex) : envSex ? sexFrom(envSex) : "unspecified",
     maxHR: envMax ?? apiMax,
     source: {
       birthDate: apiBirth ? "google_profile" : env.PROFILE_BIRTH_DATE ? "worker_secret" : "missing",
+      age: num(p.age) !== null ? "google_profile.age" : "missing",
       sex: apiSex ? "google_profile" : envSex ? "worker_secret" : "missing",
       maxHR: envMax !== null ? "worker_secret" : apiMax !== null ? "google_profile" : "formula_or_observed",
     },
