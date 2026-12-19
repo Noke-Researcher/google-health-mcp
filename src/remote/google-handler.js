@@ -54,9 +54,24 @@ function redirectToGoogle(request, env, stateToken, headers = {}) {
 
 app.get("/", (c) =>
   page(
-    "Google Health MCP",
-    `<p>This is a private <a href="https://github.com/stasnowaczyk/google-health-mcp">Google Health MCP</a> server.</p>` +
-      `<p>Add this URL as a custom connector in Claude:</p><p><code>${new URL("/mcp", c.req.url).href}</code></p>`,
+    "Pulse Health MCP",
+    `<p>A private, single-user server that reads its owner's Google Health (Fitbit) data, read-only, and computes recovery, strain and sleep scores for use in Claude.</p>` +
+      `<p>Only the owner's Google account can sign in. Source code: <a href="https://github.com/Noke-Researcher/google-health-mcp">github.com/Noke-Researcher/google-health-mcp</a>.</p>` +
+      `<p>Connector URL: <code>${new URL("/mcp", c.req.url).href}</code></p>` +
+      `<p><a href="/privacy">Privacy policy</a></p>`,
+  ),
+);
+
+app.get("/privacy", () =>
+  page(
+    "Privacy policy",
+    `<p><b>Who uses it.</b> This is a personal, non-commercial server used by one person, its owner. Sign-in is refused for every other Google account.</p>` +
+      `<p><b>What it reads.</b> With the owner's consent it reads, read-only, Google Health data: sleep, activity and fitness, health metrics and measurements, and profile (age, sex). It never writes or deletes data.</p>` +
+      `<p><b>Where data goes.</b> Data is fetched from Google only when the owner's Claude client calls a tool, is scored on this server and is returned to that client (Claude, by Anthropic). It is not sold, shared, used for advertising or used to train models by this server.</p>` +
+      `<p><b>What is stored.</b> An encrypted Google sign-in token, and an encrypted cache of past days' minute heart rate that expires after 120 days and can only be decrypted with the owner's sign-in. Both live in Cloudflare Workers KV.</p>` +
+      `<p><b>Revoking access.</b> Remove the app at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> or disconnect the connector in Claude; the token then stops working and the cache becomes unreadable.</p>` +
+      `<p><b>Google API Services User Data Policy.</b> Use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>` +
+      `<p>Not a medical device. Not affiliated with Google, Fitbit or WHOOP.</p>`,
   ),
 );
 
