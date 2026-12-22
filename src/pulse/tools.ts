@@ -4,6 +4,8 @@
 import { AuthError } from "../core/client.js";
 import { MODEL_VERSION } from "./scoring.ts";
 import { dailyReport, trends, REPORT_SCHEMA, TRENDS_MAX_DAYS, type ReportContext } from "./report.ts";
+import { addDays } from "./scoring.ts";
+import { MAX_SESSIONS, TRAINING_METHOD, loadMetrics, normaliseSession, sessionOut, sortSessions } from "./training.ts";
 
 const json = (data: unknown) => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 const RECONNECT = {
@@ -49,6 +51,8 @@ export function registerPulseTools(server: any, { z, makeContext, debug = false 
     async (args: { days: number }) => run(() => trends(makeContext(), args?.days))(),
   );
 
+  registerTrainingTools(server, z, makeContext);
+
   if (!debug) return;
 
   // Opt-in (DEBUG_TOOLS=true): raw API payloads to confirm field names. Remove after testing.
@@ -82,6 +86,109 @@ export function registerPulseTools(server: any, { z, makeContext, debug = false 
         const start = `${date}T10:00:00Z`;
         const pts = await c.rollUp(a.data_type, start, `${date}T11:00:00Z`, 60);
         return { count: pts.length, points: pts.slice(0, limit) };
+      })(),
+  );
+}
+
+// ---------------------------------------------------------------- manual training log
+
+const NO_STORE =
+  "O registo de treinos está desligado: falta o segredo DATA_ENCRYPTION_KEY no Worker (npx wrangler secret put DATA_ENCRYPTION_KEY).";
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function registerTrainingTools(server: any, z: any, makeContext: () => ReportContext) {
+  const exercise = z.object({
+    name: z.string().min(1).max(80).describe("Exercise name, e.g. Agachamento"),
+    sets: z.number().int().min(1).max(50).optional(),
+    reps: z.number().int().min(1).max(200).optional().describe("Reps per set"),
+    load_kg: z.number().min(0).max(1000).optional().describe("Load per rep in kg"),
+    rir: z.number().min(0).max(10).optional().describe("Reps in reserve"),
+  });
+
+  server.registerTool(
+    "log_training_session",
+    {
+      description:
+        "Save a training session the wearable did not detect (e.g. strength training in a gym): local start time, duration and session RPE (CR-10, asked about 30 min after the session), optionally exercises with sets, reps and kg. Pass id to replace an existing session. The session then counts in get_daily_report/get_trends: inside its time window the day's strain uses the larger of heart-rate load and the RPE-equivalent load (no double counting), which also raises the next night's sleep need; recovery is not changed. Ask the user for start time, duration and RPE if missing; never guess them.",
+      inputSchema: z.object({
+        date: z.string().optional().describe("Day, YYYY-MM-DD. Default: today in the server's time zone."),
+        start_time: z.string().describe("Local start time, HH:MM"),
+        duration_min: z.number().int().min(1).max(300),
+        session_rpe: z.number().min(0).max(10).describe("Session RPE, CR-10 scale (0-10)"),
+        type: z.string().max(40).optional().describe("e.g. força, hipertrofia, potência. Default: força"),
+        exercises: z.array(exercise).max(40).optional(),
+        notes: z.string().max(500).optional(),
+        id: z.string().max(40).optional().describe("Existing session id to replace"),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args: any) =>
+      run(async () => {
+        const ctx = makeContext();
+        if (!ctx.training) throw new Error(NO_STORE);
+        const all = await ctx.training.list();
+        const session = normaliseSession(args, ctx.today, () => crypto.randomUUID().slice(0, 8));
+        const replaced = all.some((s) => s.id === session.id);
+        if (!replaced && all.length >= MAX_SESSIONS) throw new Error(`O registo já tem ${MAX_SESSIONS} sessões.`);
+        const next = sortSessions([...all.filter((s) => s.id !== session.id), session]);
+        await ctx.training.save(next);
+        return {
+          status: "ok",
+          action: replaced ? "replaced" : "created",
+          session: sessionOut(session),
+          load: loadMetrics(next, session.date),
+          note: "Entra na carga do dia e na necessidade de sono no próximo get_daily_report. A recuperação não muda: mede a resposta do corpo na manhã seguinte.",
+          method: TRAINING_METHOD,
+        };
+      })(),
+  );
+
+  server.registerTool(
+    "list_training_sessions",
+    {
+      description:
+        "Logged training sessions in a date range (default: the last 28 days) with session-RPE load, tonnage, METs, plus load metrics on end_date (acute 7 d, chronic 28 d, ACWR, Foster monotony and strain).",
+      inputSchema: z.object({
+        start_date: z.string().optional().describe("First day, YYYY-MM-DD (inclusive). Default: 27 days before end_date."),
+        end_date: z.string().optional().describe("Last day, YYYY-MM-DD (inclusive). Default: today."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async (args: any) =>
+      run(async () => {
+        const ctx = makeContext();
+        if (!ctx.training) return { status: "not_configured", message: NO_STORE, sessions: [] };
+        const end = args?.end_date || ctx.today;
+        const start = args?.start_date || addDays(end, -27);
+        if (!DATE_RE.test(start) || !DATE_RE.test(end) || start > end) throw new Error("Datas inválidas (YYYY-MM-DD, início ≤ fim).");
+        const all = sortSessions(await ctx.training.list());
+        return {
+          status: "ok",
+          range: [start, end],
+          sessions: all.filter((s) => s.date >= start && s.date <= end).map((s) => sessionOut(s)),
+          total_logged: all.length,
+          load: loadMetrics(all, end),
+          method: TRAINING_METHOD,
+        };
+      })(),
+  );
+
+  server.registerTool(
+    "delete_training_session",
+    {
+      description: "Delete one logged training session by id (from list_training_sessions). Confirm with the user first.",
+      inputSchema: z.object({ id: z.string().min(4).max(40) }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async (args: any) =>
+      run(async () => {
+        const ctx = makeContext();
+        if (!ctx.training) throw new Error(NO_STORE);
+        const all = await ctx.training.list();
+        const hit = all.find((s) => s.id === args.id);
+        if (!hit) return { status: "not_found", id: args.id };
+        await ctx.training.save(all.filter((s) => s.id !== args.id));
+        return { status: "ok", deleted: sessionOut(hit) };
       })(),
   );
 }

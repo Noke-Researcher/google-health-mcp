@@ -8,6 +8,7 @@ import {
   type DayRecord, type SleepAnalysis, type StrainResult,
 } from "./scoring.ts";
 import { loadNutrition, nutritionAverages, nutritionOut, type NutritionLoad } from "./nutrition.ts";
+import { TRAINING_METHOD, loadMetrics, loadTraining, mergeTrainingStrain, sessionOut, sessionsByDay, srpeLoad, tonnage, type SessionStrain, type TrainingLoad, type TrainingSession, type TrainingStore } from "./training.ts";
 import { ageOn, loadDays, loadProfile, type Cache, type HealthClient, type LoadResult, type Profile } from "./data.ts";
 
 export const REPORT_SCHEMA = "pulse-report/1";
@@ -22,6 +23,8 @@ export interface ReportContext {
   /** Today's civil date in tz (passed in so this module never reads the clock). */
   today: string;
   cache: Cache | null;
+  /** Manual training log (null when DATA_ENCRYPTION_KEY is not set). */
+  training?: TrainingStore | null;
 }
 
 const r = (v: number | null | undefined, dp = 1): number | null =>
@@ -44,6 +47,9 @@ function restingForStrain(d: DayRecord, tz: string): { value: number | null; sou
 
 interface Computed {
   strain: Record<string, StrainResult>;
+  /** Strain from heart rate alone, before logged sessions were merged in. */
+  strainHrOnly: Record<string, number>;
+  trainingStrain: Record<string, SessionStrain[]>;
   strainRhrSource: Record<string, string>;
   sleep: Record<string, SleepAnalysis>;
 }
@@ -75,19 +81,28 @@ export function resolveMaxHR(load: LoadResult, profile: Profile, age: number | n
   return { value: r(formulaValue, 1)!, source: age === null ? `${formula}_formula_default_age_30` : `${formula}_formula`, ...base };
 }
 
-function computeAll(load: LoadResult, ctx: ReportContext, maxHR: MaxHR, age: number | null, sleepFrom: string, to: string): Computed {
+function computeAll(load: LoadResult, ctx: ReportContext, maxHR: MaxHR, age: number | null, sleepFrom: string, to: string, sessions: TrainingSession[] = []): Computed {
   const cfg = { age: age ?? 30, maxHROverride: maxHR.value };
   const strain: Record<string, StrainResult> = {};
+  const strainHrOnly: Record<string, number> = {};
+  const trainingStrain: Record<string, SessionStrain[]> = {};
   const strainRhrSource: Record<string, string> = {};
+  const byDay = sessionsByDay(sessions);
   for (const d of Object.keys(load.days).sort()) {
     const rhr = restingForStrain(load.days[d], ctx.tz);
-    strain[d] = dayStrain(load.days[d], rhr.value, cfg);
+    const base = dayStrain(load.days[d], rhr.value, cfg);
+    strainHrOnly[d] = base.strain;
+    if (byDay[d]?.length) {
+      const m = mergeTrainingStrain(base, load.days[d].hrSamples ?? [], byDay[d], ctx.tz);
+      strain[d] = m.strain;
+      trainingStrain[d] = m.details;
+    } else strain[d] = base;
     strainRhrSource[d] = rhr.source;
   }
   const sleepDays: Record<string, DayRecord> = {};
   for (const d of dayRange(sleepFrom, to)) if (load.days[d]) sleepDays[d] = load.days[d];
   const strainByDay = Object.fromEntries(Object.entries(strain).map(([d, s]) => [d, s.strain]));
-  return { strain, strainRhrSource, sleep: analyzeSleep(sleepDays, ctx.tz, strainByDay) };
+  return { strain, strainHrOnly, trainingStrain, strainRhrSource, sleep: analyzeSleep(sleepDays, ctx.tz, strainByDay) };
 }
 
 const historyBefore = (load: LoadResult, d: string) => Object.keys(load.days).sort().filter((k) => k < d).map((k) => load.days[k]);
@@ -177,6 +192,26 @@ function nutritionBlock(nut: NutritionLoad, d: string) {
   return { day: today, mean_7d_logged_days: week, source: "nutrition-log + hydration-log (e.g. MacroFactor via Health Connect)" };
 }
 
+/** Logged sessions of day d with their strain merge, plus 7:28 load metrics; null when nothing was logged in 28 days. */
+function trainingBlock(tr: TrainingLoad, d: string, details: SessionStrain[] = []) {
+  if (tr.status !== "ok") return null;
+  const day = tr.sessions.filter((s) => s.date === d);
+  const recent = tr.sessions.some((s) => s.date <= d && s.date > addDays(d, -28));
+  if (!day.length && !recent) return null;
+  const ton = day.map(tonnage).filter((v): v is number => typeof v === "number");
+  return {
+    sessions: day.map((s) => sessionOut(s, details.find((x) => x.id === s.id))),
+    day: {
+      sessions: day.length,
+      minutes: day.reduce((a, s) => a + s.duration_min, 0),
+      srpe_load_au: r(day.reduce((a, s) => a + srpeLoad(s), 0), 0),
+      tonnage_kg: ton.length ? r(ton.reduce((a, b) => a + b, 0), 0) : null,
+    },
+    load: loadMetrics(tr.sessions.filter((s) => s.date <= d), d),
+    method: TRAINING_METHOD,
+  };
+}
+
 // ---------------------------------------------------------------- get_daily_report
 
 export async function dailyReport(ctx: ReportContext, date?: string) {
@@ -184,17 +219,18 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
   if (!DATE_RE.test(d)) throw new Error("date tem de ser YYYY-MM-DD.");
   if (d > ctx.today) throw new Error("date não pode ser no futuro.");
 
-  const [{ profile, error: profileError }, load, nut] = await Promise.all([
+  const [{ profile, error: profileError }, load, nut, tr] = await Promise.all([
     loadProfile(ctx.client, ctx.env),
     loadDays(ctx.client, planFor(ctx, d, d, [d, addDays(d, -1)], 2)),
     loadNutrition(ctx.client, addDays(d, -6), d, ctx.tz),
+    loadTraining(ctx.training),
   ]);
   if (load.authError || nut.authError) return reconnect({ date: d });
 
   const age = ageOn(profile.birthDate, d) ?? profile.age;
   const plan = planFor(ctx, d, d, [], 0);
   const maxHR = resolveMaxHR(load, profile, age, d, ctx.env);
-  const { strain, strainRhrSource, sleep } = computeAll(load, ctx, maxHR, age, plan.sleepFrom, d);
+  const { strain, strainHrOnly, trainingStrain, strainRhrSource, sleep } = computeAll(load, ctx, maxHR, age, plan.sleepFrom, d, tr.sessions);
   const day = load.days[d];
   const s = sleep[d];
   const rec = computeRecovery(day, historyBefore(load, d), s?.hasData ? s.performance : null);
@@ -232,6 +268,8 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
       target_from_recovery: rec ? r(targetStrain(rec.score), 1) : null,
       method: st.method,
       raw_load: r(st.rawLoad, 1),
+      value_hr_only: r(strainHrOnly[d], 1),
+      training_adjusted: r(strainHrOnly[d], 1) !== r(st.strain, 1),
       zone_minutes: Object.fromEntries(st.zoneMinutes.map((m, i) => [`z${i + 1}`, r(m, 0)])),
       rest_minutes: r(st.restMinutes, 0),
       tracked_minutes: r(st.trackedMinutes, 0),
@@ -276,6 +314,7 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
     },
     pulse_age: pulseAgeFor(load, sleep, d, profile, age, maxHR),
     nutrition: nutritionBlock(nut, d),
+    training: trainingBlock(tr, d, trainingStrain[d]),
     raw: {
       hrv_rmssd_ms: r(day.hrvRmssd, 1),
       resting_hr_bpm: r(day.restingHR, 1),
@@ -292,8 +331,10 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
       calibrating: { recovery: rec?.calibrating ?? true, plews: plewsTrafficLight(rmssdMap(load), d).status === "calibrating" },
       nutrition_status: nut.status,
       ...(nut.status === "missing_permission" || nut.status === "error" ? { nutrition_error: nut.error } : {}),
+      training_status: tr.status,
+      ...(tr.error ? { training_error: tr.error } : {}),
     }),
-    methodology: { source: `Pulse by Luraxx (Apache-2.0), commit ${PULSE_SOURCE_COMMIT.slice(0, 7)}`, doc: METHOD_URL, additions: ["plews_traffic_light", "cv_7d"] },
+    methodology: { source: `Pulse by Luraxx (Apache-2.0), commit ${PULSE_SOURCE_COMMIT.slice(0, 7)}`, doc: METHOD_URL, additions: ["plews_traffic_light", "cv_7d", "manual_training_log"] },
   };
 }
 
@@ -309,16 +350,18 @@ export async function trends(ctx: ReportContext, days: number) {
   const from = addDays(to, -(days - 1));
   const range = dayRange(from, to);
 
-  const [{ profile, error: profileError }, load, nut] = await Promise.all([
+  const [{ profile, error: profileError }, load, nut, tr] = await Promise.all([
     loadProfile(ctx.client, ctx.env),
     loadDays(ctx.client, planFor(ctx, from, to, [...range].reverse(), TRENDS_HR_BUDGET)),
     loadNutrition(ctx.client, from, to, ctx.tz),
+    loadTraining(ctx.training),
   ]);
   if (load.authError || nut.authError) return reconnect({ range: [from, to] });
 
   const age = ageOn(profile.birthDate, to) ?? profile.age;
   const maxHR = resolveMaxHR(load, profile, age, to, ctx.env);
-  const { strain, sleep } = computeAll(load, ctx, maxHR, age, addDays(from, -28), to);
+  const { strain, strainHrOnly, sleep } = computeAll(load, ctx, maxHR, age, addDays(from, -28), to, tr.sessions);
+  const trByDay = sessionsByDay(tr.sessions);
 
   const series = range.map((d) => {
     const day = load.days[d];
@@ -333,6 +376,11 @@ export async function trends(ctx: ReportContext, days: number) {
       recovery_calibrating: rec ? rec.calibrating : null,
       strain: r(st.strain, 1),
       strain_method: st.method,
+      strain_hr_only: r(strainHrOnly[d], 1),
+      training_min: trByDay[d] ? trByDay[d].reduce((a, s) => a + s.duration_min, 0) : null,
+      srpe_load_au: trByDay[d] ? r(trByDay[d].reduce((a, s) => a + srpeLoad(s), 0), 0) : null,
+      tonnage_kg: (() => { const v = (trByDay[d] ?? []).map(tonnage).filter((x): x is number => typeof x === "number"); return v.length ? r(v.reduce((a, b) => a + b, 0), 0) : null; })(),
+      acwr: trByDay[d] || tr.sessions.some((s) => s.date < d) ? loadMetrics(tr.sessions.filter((s) => s.date <= d), d).acwr : null,
       sleep_performance_pct: s?.hasData ? r(s.performance, 0) : null,
       asleep_min: s?.hasData ? r(s.sleptMinutes, 0) : null,
       sleep_need_min: s ? r(s.needMinutes, 0) : null,
@@ -389,6 +437,9 @@ export async function trends(ctx: ReportContext, days: number) {
       days_with_sleep: series.filter((x) => x.asleep_min !== null).length,
       days_with_hrv: series.filter((x) => x.hrv_rmssd_ms !== null).length,
       days_with_nutrition: series.filter((x) => x.kcal !== null || x.protein_g !== null).length,
+      days_with_training: series.filter((x) => x.training_min !== null).length,
+      training_status: tr.status,
+      ...(tr.error ? { training_error: tr.error } : {}),
       nutrition_status: nut.status,
       ...(nut.status === "missing_permission" || nut.status === "error" ? { nutrition_error: nut.error } : {}),
       strain_from_minute_hr: series.length - fallbackDays.length,
@@ -404,6 +455,6 @@ export async function trends(ctx: ReportContext, days: number) {
       field_sources: Object.fromEntries(Object.entries(load.sources).sort()),
       ...(Object.keys(load.errors).length ? { fetch_errors: Object.fromEntries(Object.entries(load.errors).sort()) } : {}),
     },
-    methodology: { source: `Pulse by Luraxx (Apache-2.0), commit ${PULSE_SOURCE_COMMIT.slice(0, 7)}`, doc: METHOD_URL, additions: ["plews_traffic_light", "cv_7d"] },
+    methodology: { source: `Pulse by Luraxx (Apache-2.0), commit ${PULSE_SOURCE_COMMIT.slice(0, 7)}`, doc: METHOD_URL, additions: ["plews_traffic_light", "cv_7d", "manual_training_log"] },
   };
 }

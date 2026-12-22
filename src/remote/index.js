@@ -16,6 +16,7 @@ import { setTimeZone, today } from "../core/dates.js";
 import { registerTools } from "../core/tools.js";
 import { registerPulseTools } from "../pulse/tools.ts";
 import { createCache } from "../pulse/cache.ts";
+import { createTrainingStore } from "../pulse/training.ts";
 import { GoogleHandler } from "./google-handler.js";
 import { refreshGoogleToken } from "./google.js";
 
@@ -52,6 +53,7 @@ function createServer() {
       tz,
       today: today(),
       cache: createCache(workerEnv.PULSE_CACHE, props.userId, props.refreshToken),
+      training: createTrainingStore(workerEnv.PULSE_CACHE, props.userId, workerEnv.DATA_ENCRYPTION_KEY),
     }),
   });
   // Upstream health_* tools: only those that add raw detail the two Pulse tools do not

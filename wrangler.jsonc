@@ -12,6 +12,7 @@
   //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
   //   ALLOWED_EMAILS         REQUIRED: comma-separated Google accounts allowed to sign in
   //   COOKIE_ENCRYPTION_KEY  key for consent cookies (random, 32+ bytes)
+  //   DATA_ENCRYPTION_KEY    key for the encrypted training log (random, 32+ bytes; without it the log is off)
   // Optional secrets (only used when the Google profile does not provide them):
   //   PROFILE_BIRTH_DATE     YYYY-MM-DD, for age (HRmax, Pulse Age)
   //   PROFILE_SEX            male | female
