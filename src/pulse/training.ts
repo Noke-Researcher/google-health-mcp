@@ -19,7 +19,7 @@
 // load, rolling 7:28 acute:chronic ratio, Foster monotony and strain, tonnage,
 // and METs from the 2024 Adult Compendium (codes 02054 3.5, 02052 5.0, 02050 6.0).
 
-import { STRAIN_ZONE_WEIGHTS, accumulate, addDays, dayRange, localParts, strainFromRaw, type HRSample, type StrainResult } from "./scoring.ts";
+import { STRAIN_ZONE_WEIGHTS, accumulate, addDays, dayRange, localParts, strainFromRaw, type HRSample, type StrainResult, type Workout } from "./scoring.ts";
 
 export interface Exercise {
   name: string;
@@ -38,6 +38,15 @@ export interface TrainingSession {
   type: string;
   exercises: Exercise[];
   notes: string | null;
+  /** Exercise session recorded by the wearable that this log belongs to (exact time window). */
+  wearable?: WearableLink | null;
+}
+
+export interface WearableLink {
+  start_ms: number;
+  end_ms: number;
+  name: string | null;
+  avg_hr: number | null;
 }
 
 export interface TrainingStore {
@@ -123,8 +132,8 @@ const num = (v: unknown, lo: number, hi: number): number | null =>
 export interface SessionInput {
   id?: string;
   date?: string;
-  start_time: string;
-  duration_min: number;
+  start_time?: string;
+  duration_min?: number;
   session_rpe: number;
   type?: string;
   exercises?: { name: string; sets?: number; reps?: number; load_kg?: number; rir?: number }[];
@@ -132,7 +141,7 @@ export interface SessionInput {
 }
 
 /** Validates and normalises one session; throws a Portuguese message on bad input. */
-export function normaliseSession(input: SessionInput, today: string, newId: () => string): TrainingSession {
+export function normaliseSession(input: SessionInput, today: string, newId: () => string, wearable: WearableLink | null = null): TrainingSession {
   const date = input.date || today;
   if (!DATE_RE.test(date)) throw new Error("date tem de ser YYYY-MM-DD.");
   if (date > today) throw new Error("date não pode ser no futuro.");
@@ -162,7 +171,60 @@ export function normaliseSession(input: SessionInput, today: string, newId: () =
     type: String(input.type ?? "força").trim().slice(0, 40) || "força",
     exercises,
     notes: input.notes ? String(input.notes).trim().slice(0, 500) || null : null,
+    wearable,
   };
+}
+
+// ---------------------------------------------------------------- wearable sessions
+
+/** Walking sessions are never treated as training (phone or watch auto-detection while moving around). */
+export const isWalkLike = (w: Pick<Workout, "name" | "type">) => /walk/i.test(String(w.type ?? "")) || /^walk/i.test(String(w.name ?? ""));
+const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && b0 < a1;
+
+/** Time window of a logged session: the linked wearable session when there is one. */
+export function sessionWindow(s: TrainingSession, tz: string): [number, number] {
+  if (s.wearable) return [s.wearable.start_ms, s.wearable.end_ms];
+  const t0 = localToMs(s.date, s.start, tz);
+  return [t0, t0 + s.duration_min * 60_000];
+}
+
+/** Wearable sessions (not walks) of a day that no other logged session is linked to or overlaps. */
+export function freeWearableSessions(workouts: Workout[], logged: TrainingSession[], tz: string, exceptId?: string): Workout[] {
+  const others = logged.filter((s) => s.id !== exceptId);
+  return workouts
+    .filter((w) => !isWalkLike(w))
+    .filter((w) => !others.some((s) => { const [a, b] = sessionWindow(s, tz); return overlaps(a, b, w.start, w.end); }))
+    .sort((a, b) => a.start - b.start);
+}
+
+const hm = (ms: number, tz: string) => localParts(ms, tz).hm;
+export const wearableOut = (w: Workout, tz: string) => ({
+  start: hm(w.start, tz), end: hm(w.end, tz), duration_min: Math.round((w.end - w.start) / 60_000), name: w.name ?? null, type: w.type ?? null,
+  avg_hr: typeof w.averageHR === "number" ? Math.round(w.averageHR) : null,
+});
+
+/**
+ * Fills start/duration from a wearable session and links it. With start_time:
+ * links the free session that overlaps it. Without: links the only free session
+ * of the day; zero or several is an error that lists the choices.
+ */
+export function linkWearable(input: SessionInput, workouts: Workout[], logged: TrainingSession[], tz: string, date: string): { input: SessionInput; link: WearableLink | null } {
+  const free = freeWearableSessions(workouts, logged, tz, input.id);
+  const toLink = (w: Workout): WearableLink => ({ start_ms: w.start, end_ms: w.end, name: w.name ?? null, avg_hr: typeof w.averageHR === "number" ? Math.round(w.averageHR) : null });
+  if (input.start_time) {
+    if (!HM_RE.test(input.start_time)) return { input, link: null };
+    const t0 = localToMs(date, input.start_time, tz);
+    const t1 = t0 + (num(input.duration_min, 1, 300) ?? 1) * 60_000;
+    const hit = free.find((w) => overlaps(t0, Math.max(t1, t0 + 60_000), w.start, w.end));
+    if (!hit) return { input, link: null };
+    return { input: { ...input, duration_min: input.duration_min ?? Math.round((hit.end - hit.start) / 60_000) }, link: toLink(hit) };
+  }
+  if (free.length === 1) {
+    const w = free[0];
+    return { input: { ...input, start_time: hm(w.start, tz), duration_min: input.duration_min ?? Math.round((w.end - w.start) / 60_000) }, link: toLink(w) };
+  }
+  if (!free.length) throw new Error("Falta start_time: não há nenhuma sessão de treino da Fitbit por ligar neste dia. Pergunta a hora de início e a duração.");
+  throw new Error(`Há várias sessões da Fitbit neste dia: ${free.map((w) => { const o = wearableOut(w, tz); return `${o.start} (${o.name}, ${o.duration_min} min)`; }).join("; ")}. Pergunta qual é e passa a sua hora de início em start_time.`);
 }
 
 // ---------------------------------------------------------------- model
@@ -222,8 +284,7 @@ export function mergeTrainingStrain(st: StrainResult, samples: HRSample[], sessi
   const details: SessionStrain[] = [];
   let added = 0;
   for (const s of sessions) {
-    const t0 = localToMs(s.date, s.start, tz);
-    const t1 = t0 + s.duration_min * 60_000;
+    const [t0, t1] = sessionWindow(s, tz);
     const slice = samples.filter((x) => x.t >= t0 && x.t < t1);
     const hr = slice.length ? accumulate(slice, st.restingHRUsed, st.maxHR).raw : 0;
     const rpe = rpeRaw(s);
@@ -276,7 +337,7 @@ export function loadMetrics(sessions: TrainingSession[], d: string) {
 }
 
 /** One session as returned by the tools and the reports. */
-export function sessionOut(s: TrainingSession, strain?: SessionStrain, tau = 450) {
+export function sessionOut(s: TrainingSession, strain?: SessionStrain, tau = 450, tz = "Europe/Lisbon") {
   const met = sessionMet(s.rpe);
   return {
     id: s.id,
@@ -297,6 +358,9 @@ export function sessionOut(s: TrainingSession, strain?: SessionStrain, tau = 450
           hr_minutes_in_window: strain.hr_minutes,
         }
       : {}),
+    wearable: s.wearable
+      ? { start: hm(s.wearable.start_ms, tz), end: hm(s.wearable.end_ms, tz), duration_min: Math.round((s.wearable.end_ms - s.wearable.start_ms) / 60_000), name: s.wearable.name, avg_hr: s.wearable.avg_hr }
+      : null,
     exercises: s.exercises,
     notes: s.notes,
   };

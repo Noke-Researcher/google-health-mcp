@@ -87,7 +87,7 @@ export function parseWorkout(point: any): Workout | null {
   const start = Date.parse(e?.interval?.startTime);
   const end = Date.parse(e?.interval?.endTime);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
-  return { start, end, averageHR: num(e.metricsSummary?.averageHeartRateBeatsPerMinute), name: e.displayName || e.exerciseType || "Workout" };
+  return { start, end, averageHR: num(e.metricsSummary?.averageHeartRateBeatsPerMinute), name: e.displayName || e.exerciseType || "Workout", type: e.exerciseType ?? null };
 }
 
 /** Value of a roll-up point: its single payload object, preferring an average/mean field. */

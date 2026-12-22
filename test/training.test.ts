@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 import {
-  createTrainingStore, loadMetrics, loadTraining, localToMs, mergeTrainingStrain, normaliseSession, rpeZoneIndex, sessionMet, tonnage,
+  createTrainingStore, freeWearableSessions, isWalkLike, linkWearable, loadMetrics, loadTraining, localToMs, mergeTrainingStrain, normaliseSession, rpeZoneIndex, sessionMet, tonnage,
   type TrainingSession, type TrainingStore,
 } from "../src/pulse/training.ts";
 import { registerPulseTools } from "../src/pulse/tools.ts";
@@ -24,6 +24,8 @@ const sess = (p: Partial<TrainingSession> & { date: string }): TrainingSession =
 });
 
 // Same shapes as test/report.test.ts, reduced to what strain and sleep need.
+let EXERCISE: any[] = [];
+const ex = (start: string, end: string, type: string, name: string, avg?: number) => ({ exercise: { interval: { startTime: start, endTime: end }, exerciseType: type, displayName: name, ...(avg ? { metricsSummary: { averageHeartRateBeatsPerMinute: String(avg) } } : {}) } });
 function fakeClient() {
   const daily = (key: string, f: () => Record<string, unknown>, s: string, e: string) => dayRange(s, e).map((d) => ({ [key]: { date: civ(d), ...f() } }));
   return {
@@ -38,6 +40,7 @@ function fakeClient() {
             stages: [{ type: "LIGHT", startTime: `${addDays(d, -1)}T23:00:00Z`, endTime: `${d}T07:00:00Z` }],
             summary: { minutesAsleep: "460", minutesAwake: "20" }, metadata: { mainSleep: true },
           } }));
+        case "exercise": return EXERCISE;
         default: return [];
       }
     },
@@ -195,4 +198,62 @@ test("trends: training columns and the next day's sleep need", async () => {
   assert.ok(next(tr) > next(plain));
   assert.equal(tr.data_quality.days_with_training, 1);
   assert.equal(plain.series[0].training_min, null);
+});
+
+test("wearable link: one free session fills time and duration; walks are ignored; several must be chosen", () => {
+  const tz = "Europe/Lisbon";
+  const gym = { start: Date.parse(`${TODAY}T18:02:00Z`), end: Date.parse(`${TODAY}T18:57:00Z`), averageHR: 118, name: "Treino de força", type: "STRENGTH_TRAINING" };
+  const walk = { start: Date.parse(`${TODAY}T11:00:00Z`), end: Date.parse(`${TODAY}T11:20:00Z`), averageHR: 95, name: "Walk", type: "WALKING" };
+  assert.equal(isWalkLike(walk), true);
+  assert.equal(isWalkLike(gym), false);
+  const one = linkWearable({ session_rpe: 8 }, [walk, gym], [], tz, TODAY);
+  assert.equal(one.input.start_time, "18:02");
+  assert.equal(one.input.duration_min, 55);
+  assert.deepEqual(one.link, { start_ms: gym.start, end_ms: gym.end, name: "Treino de força", avg_hr: 118 });
+  // Explicit values win; an overlapping start time links too.
+  const own = linkWearable({ start_time: "18:00", duration_min: 60, session_rpe: 8 }, [gym], [], tz, TODAY);
+  assert.equal(own.input.duration_min, 60);
+  assert.ok(own.link);
+  assert.equal(linkWearable({ start_time: "09:00", duration_min: 60, session_rpe: 8 }, [gym], [], tz, TODAY).link, null);
+  assert.throws(() => linkWearable({ session_rpe: 8 }, [walk], [], tz, TODAY), /Falta start_time/);
+  const gym2 = { ...gym, start: Date.parse(`${TODAY}T07:00:00Z`), end: Date.parse(`${TODAY}T07:40:00Z`) };
+  assert.throws(() => linkWearable({ session_rpe: 8 }, [gym, gym2], [], tz, TODAY), /07:00 .*18:02/);
+  // A session already covered by a log is not free any more.
+  const logged = [sess({ id: "s-1", date: TODAY, start: "18:00", duration_min: 60 })];
+  assert.equal(freeWearableSessions([gym], logged, tz).length, 0);
+  assert.equal(freeWearableSessions([gym], logged, tz, "s-1").length, 1);
+});
+
+test("tools: exercises logged later link to the Fitbit strength session; list shows what is still unlogged", async () => {
+  EXERCISE = [ex(`${TODAY}T18:02:00Z`, `${TODAY}T18:57:00Z`, "STRENGTH_TRAINING", "Treino de força", 118), ex(`${TODAY}T11:00:00Z`, `${TODAY}T11:20:00Z`, "WALKING", "Walk")];
+  try {
+    const handlers: Record<string, (a: any) => Promise<any>> = {};
+    const store = memStore();
+    registerPulseTools({ registerTool: (n: string, _d: unknown, h: any) => { handlers[n] = h; } }, { z, makeContext: () => ctx(store) });
+    const parse = (res: any) => JSON.parse(res.content[0].text);
+    const before = parse(await handlers.list_training_sessions({}));
+    assert.equal(before.unlogged_wearable_sessions.length, 1);
+    assert.equal(before.unlogged_wearable_sessions[0].start, "18:02");
+    assert.equal(before.unlogged_wearable_sessions[0].duration_min, 55);
+    const saved = parse(await handlers.log_training_session({ session_rpe: 8, exercises: [{ name: "Agachamento", sets: 5, reps: 5, load_kg: 100 }] }));
+    assert.equal(saved.status, "ok");
+    assert.equal(saved.linked_wearable_session, true);
+    assert.equal(saved.session.start, "18:02");
+    assert.equal(saved.session.duration_min, 55);
+    assert.equal(saved.session.srpe_load_au, 440);
+    assert.deepEqual(saved.session.wearable, { start: "18:02", end: "18:57", duration_min: 55, name: "Treino de força", avg_hr: 118 });
+    const after = parse(await handlers.list_training_sessions({}));
+    assert.equal(after.unlogged_wearable_sessions.length, 0);
+    // A second log with no time now has nothing to link to.
+    assert.equal((await handlers.log_training_session({ session_rpe: 6 })).isError, true);
+    // Report: the Fitbit workout points at the log; the walk does not.
+    const rep: any = await dailyReport(ctx(store));
+    const w = rep.strain.workouts.find((x: any) => x.start === "18:02");
+    assert.equal(w.logged_session_id, saved.session.id);
+    assert.equal(w.walk_like, false);
+    assert.equal(rep.strain.workouts.find((x: any) => x.start === "11:00").walk_like, true);
+    assert.equal(rep.training.sessions[0].wearable.start, "18:02");
+  } finally {
+    EXERCISE = [];
+  }
 });

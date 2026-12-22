@@ -123,6 +123,8 @@ export interface Workout {
   end: number;
   averageHR: number | null;
   name?: string;
+  /** API exerciseType (e.g. WALKING), when given. */
+  type?: string | null;
 }
 
 /** Everything known about one civil day. Night values belong to the day you wake up. */

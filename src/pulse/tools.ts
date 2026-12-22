@@ -2,10 +2,11 @@
 // debug tool used only while confirming API field names against real data).
 
 import { AuthError } from "../core/client.js";
+import { parseWorkout } from "./data.ts";
 import { MODEL_VERSION } from "./scoring.ts";
 import { dailyReport, trends, REPORT_SCHEMA, TRENDS_MAX_DAYS, type ReportContext } from "./report.ts";
-import { addDays } from "./scoring.ts";
-import { MAX_SESSIONS, TRAINING_METHOD, loadMetrics, normaliseSession, sessionOut, sortSessions } from "./training.ts";
+import { addDays, localParts, type Workout } from "./scoring.ts";
+import { MAX_SESSIONS, TRAINING_METHOD, freeWearableSessions, linkWearable, loadMetrics, normaliseSession, sessionOut, sortSessions, wearableOut } from "./training.ts";
 
 const json = (data: unknown) => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 const RECONNECT = {
@@ -96,6 +97,12 @@ const NO_STORE =
   "O registo de treinos está desligado: falta o segredo DATA_ENCRYPTION_KEY no Worker (npx wrangler secret put DATA_ENCRYPTION_KEY).";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Wearable exercise sessions starting on local days from..to (one API call). */
+async function wearableSessions(ctx: ReportContext, from: string, to: string): Promise<Workout[]> {
+  const pts = await (ctx.client as any).listPoints("exercise", "session", from, to, { pageSize: 100 });
+  return pts.map(parseWorkout).filter((w: Workout | null): w is Workout => !!w).filter((w: Workout) => { const d = localParts(w.start, ctx.tz).date; return d >= from && d <= to; });
+}
+
 function registerTrainingTools(server: any, z: any, makeContext: () => ReportContext) {
   const exercise = z.object({
     name: z.string().min(1).max(80).describe("Exercise name, e.g. Agachamento"),
@@ -109,11 +116,12 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
     "log_training_session",
     {
       description:
-        "Save a training session the wearable did not detect (e.g. strength training in a gym): local start time, duration and session RPE (CR-10, asked about 30 min after the session), optionally exercises with sets, reps and kg. Pass id to replace an existing session. The session then counts in get_daily_report/get_trends: inside its time window the day's strain uses the larger of heart-rate load and the RPE-equivalent load (no double counting), which also raises the next night's sleep need; recovery is not changed. Ask the user for start time, duration and RPE if missing; never guess them.",
+        "Save a training session with its session RPE (CR-10, asked about 30 min after the session) and optionally exercises (sets, reps, kg). It may belong to an exercise session the user started on the wearable (e.g. strength training in Google Health): first call list_training_sessions for that day and look at unlogged_wearable_sessions. If there is one, ASK the user whether these exercises belong to it (say its start time, name and duration); if yes, omit start_time and duration_min (or pass its start_time) and the server links it and uses its exact time window and duration. If there is none, ask for start time and duration. Never guess start time, duration or RPE. Pass id to replace an existing session. Effect: inside the session window the day's strain uses the larger of heart-rate load and the RPE-equivalent load (no double counting), which also raises the next night's sleep need; recovery is not changed.",
       inputSchema: z.object({
         date: z.string().optional().describe("Day, YYYY-MM-DD. Default: today in the server's time zone."),
-        start_time: z.string().describe("Local start time, HH:MM"),
-        duration_min: z.number().int().min(1).max(300),
+        start_time: z.string().optional().describe("Local start time, HH:MM. Omit to use the day's only unlogged wearable session"),
+        duration_min: z.number().int().min(1).max(300).optional().describe("Omit to use the linked wearable session's duration"),
+        link_wearable: z.boolean().optional().describe("false: never link to a wearable session. Default true"),
         session_rpe: z.number().min(0).max(10).describe("Session RPE, CR-10 scale (0-10)"),
         type: z.string().max(40).optional().describe("e.g. força, hipertrofia, potência. Default: força"),
         exercises: z.array(exercise).max(40).optional(),
@@ -127,7 +135,20 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
         const ctx = makeContext();
         if (!ctx.training) throw new Error(NO_STORE);
         const all = await ctx.training.list();
-        const session = normaliseSession(args, ctx.today, () => crypto.randomUUID().slice(0, 8));
+        const date = args?.date || ctx.today;
+        let input = args;
+        let link = null;
+        if (args?.link_wearable !== false && DATE_RE.test(date)) {
+          let workouts: Workout[] = [];
+          try {
+            workouts = await wearableSessions(ctx, date, date);
+          } catch (e) {
+            if (e instanceof AuthError) throw e;
+            if (!args?.start_time) throw new Error("Não consegui ler as sessões da Fitbit agora. Pergunta a hora de início e a duração.");
+          }
+          ({ input, link } = linkWearable(args, workouts, all, ctx.tz, date));
+        }
+        const session = normaliseSession(input, ctx.today, () => crypto.randomUUID().slice(0, 8), link);
         const replaced = all.some((s) => s.id === session.id);
         if (!replaced && all.length >= MAX_SESSIONS) throw new Error(`O registo já tem ${MAX_SESSIONS} sessões.`);
         const next = sortSessions([...all.filter((s) => s.id !== session.id), session]);
@@ -135,9 +156,10 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
         return {
           status: "ok",
           action: replaced ? "replaced" : "created",
-          session: sessionOut(session),
+          session: sessionOut(session, undefined, 450, ctx.tz),
+          linked_wearable_session: !!session.wearable,
           load: loadMetrics(next, session.date),
-          note: "Entra na carga do dia e na necessidade de sono no próximo get_daily_report. A recuperação não muda: mede a resposta do corpo na manhã seguinte.",
+          note: `${session.wearable ? "Ligado à sessão da Fitbit (janela e duração exatas). " : ""}Entra na carga do dia e na necessidade de sono no próximo get_daily_report. A recuperação não muda: mede a resposta do corpo na manhã seguinte.`,
           method: TRAINING_METHOD,
         };
       })(),
@@ -147,7 +169,7 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
     "list_training_sessions",
     {
       description:
-        "Logged training sessions in a date range (default: the last 28 days) with session-RPE load, tonnage, METs, plus load metrics on end_date (acute 7 d, chronic 28 d, ACWR, Foster monotony and strain).",
+        "Logged training sessions in a date range (default: the last 28 days) with session-RPE load, tonnage, METs, plus load metrics on end_date (acute 7 d, chronic 28 d, ACWR, Foster monotony and strain), and unlogged_wearable_sessions: exercise sessions recorded by the wearable (walks excluded) that no logged session covers yet, i.e. still missing RPE and exercises.",
       inputSchema: z.object({
         start_date: z.string().optional().describe("First day, YYYY-MM-DD (inclusive). Default: 27 days before end_date."),
         end_date: z.string().optional().describe("Last day, YYYY-MM-DD (inclusive). Default: today."),
@@ -162,10 +184,20 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
         const start = args?.start_date || addDays(end, -27);
         if (!DATE_RE.test(start) || !DATE_RE.test(end) || start > end) throw new Error("Datas inválidas (YYYY-MM-DD, início ≤ fim).");
         const all = sortSessions(await ctx.training.list());
+        let unlogged: ReturnType<typeof wearableOut>[] | null = null;
+        let wearableError: string | null = null;
+        try {
+          unlogged = freeWearableSessions(await wearableSessions(ctx, start, end), all, ctx.tz).map((w) => ({ date: localParts(w.start, ctx.tz).date, ...wearableOut(w, ctx.tz) }));
+        } catch (e: any) {
+          if (e instanceof AuthError) throw e;
+          wearableError = e?.message || String(e);
+        }
         return {
           status: "ok",
           range: [start, end],
-          sessions: all.filter((s) => s.date >= start && s.date <= end).map((s) => sessionOut(s)),
+          sessions: all.filter((s) => s.date >= start && s.date <= end).map((s) => sessionOut(s, undefined, 450, ctx.tz)),
+          unlogged_wearable_sessions: unlogged,
+          ...(wearableError ? { wearable_error: wearableError } : {}),
           total_logged: all.length,
           load: loadMetrics(all, end),
           method: TRAINING_METHOD,
@@ -188,7 +220,7 @@ function registerTrainingTools(server: any, z: any, makeContext: () => ReportCon
         const hit = all.find((s) => s.id === args.id);
         if (!hit) return { status: "not_found", id: args.id };
         await ctx.training.save(all.filter((s) => s.id !== args.id));
-        return { status: "ok", deleted: sessionOut(hit) };
+        return { status: "ok", deleted: sessionOut(hit, undefined, 450, ctx.tz) };
       })(),
   );
 }

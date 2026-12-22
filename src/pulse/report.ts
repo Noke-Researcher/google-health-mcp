@@ -8,7 +8,7 @@ import {
   type DayRecord, type SleepAnalysis, type StrainResult,
 } from "./scoring.ts";
 import { loadNutrition, nutritionAverages, nutritionOut, type NutritionLoad } from "./nutrition.ts";
-import { TRAINING_METHOD, loadMetrics, loadTraining, mergeTrainingStrain, sessionOut, sessionsByDay, srpeLoad, tonnage, type SessionStrain, type TrainingLoad, type TrainingSession, type TrainingStore } from "./training.ts";
+import { TRAINING_METHOD, isWalkLike, loadMetrics, loadTraining, mergeTrainingStrain, sessionOut, sessionWindow, sessionsByDay, srpeLoad, tonnage, type SessionStrain, type TrainingLoad, type TrainingSession, type TrainingStore } from "./training.ts";
 import { ageOn, loadDays, loadProfile, type Cache, type HealthClient, type LoadResult, type Profile } from "./data.ts";
 
 export const REPORT_SCHEMA = "pulse-report/1";
@@ -193,14 +193,14 @@ function nutritionBlock(nut: NutritionLoad, d: string) {
 }
 
 /** Logged sessions of day d with their strain merge, plus 7:28 load metrics; null when nothing was logged in 28 days. */
-function trainingBlock(tr: TrainingLoad, d: string, details: SessionStrain[] = []) {
+function trainingBlock(tr: TrainingLoad, d: string, tz: string, details: SessionStrain[] = []) {
   if (tr.status !== "ok") return null;
   const day = tr.sessions.filter((s) => s.date === d);
   const recent = tr.sessions.some((s) => s.date <= d && s.date > addDays(d, -28));
   if (!day.length && !recent) return null;
   const ton = day.map(tonnage).filter((v): v is number => typeof v === "number");
   return {
-    sessions: day.map((s) => sessionOut(s, details.find((x) => x.id === s.id))),
+    sessions: day.map((s) => sessionOut(s, details.find((x) => x.id === s.id), 450, tz)),
     day: {
       sessions: day.length,
       minutes: day.reduce((a, s) => a + s.duration_min, 0),
@@ -288,6 +288,8 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
         minutes: r((w.end - w.start) / 60_000, 0),
         avg_hr: r(w.averageHR, 0),
         strain: r(workoutStrain(w, day.hrSamples ?? [], st.restingHRUsed, cfg), 1),
+        walk_like: isWalkLike(w),
+        logged_session_id: tr.sessions.filter((s) => s.date === d).find((s) => { const [a, b] = sessionWindow(s, ctx.tz); return a < w.end && w.start < b; })?.id ?? null,
       })),
     },
     sleep: s?.hasData
@@ -314,7 +316,7 @@ export async function dailyReport(ctx: ReportContext, date?: string) {
     },
     pulse_age: pulseAgeFor(load, sleep, d, profile, age, maxHR),
     nutrition: nutritionBlock(nut, d),
-    training: trainingBlock(tr, d, trainingStrain[d]),
+    training: trainingBlock(tr, d, ctx.tz, trainingStrain[d]),
     raw: {
       hrv_rmssd_ms: r(day.hrvRmssd, 1),
       resting_hr_bpm: r(day.restingHR, 1),
