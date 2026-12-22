@@ -188,11 +188,14 @@ export function sessionWindow(s: TrainingSession, tz: string): [number, number] 
   return [t0, t0 + s.duration_min * 60_000];
 }
 
-/** Wearable sessions (not walks) of a day that no other logged session is linked to or overlaps. */
+/** Shorter wearable sessions are taken as accidental start/stop and never linked. */
+export const MIN_WEARABLE_MINUTES = 5;
+
+/** Wearable sessions (not walks, at least 5 min) of a day that no other logged session is linked to or overlaps. */
 export function freeWearableSessions(workouts: Workout[], logged: TrainingSession[], tz: string, exceptId?: string): Workout[] {
   const others = logged.filter((s) => s.id !== exceptId);
   return workouts
-    .filter((w) => !isWalkLike(w))
+    .filter((w) => !isWalkLike(w) && w.end - w.start >= MIN_WEARABLE_MINUTES * 60_000)
     .filter((w) => !others.some((s) => { const [a, b] = sessionWindow(s, tz); return overlaps(a, b, w.start, w.end); }))
     .sort((a, b) => a.start - b.start);
 }

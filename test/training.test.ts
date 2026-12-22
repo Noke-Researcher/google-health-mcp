@@ -225,7 +225,8 @@ test("wearable link: one free session fills time and duration; walks are ignored
 });
 
 test("tools: exercises logged later link to the Fitbit strength session; list shows what is still unlogged", async () => {
-  EXERCISE = [ex(`${TODAY}T18:02:00Z`, `${TODAY}T18:57:00Z`, "STRENGTH_TRAINING", "Treino de força", 118), ex(`${TODAY}T11:00:00Z`, `${TODAY}T11:20:00Z`, "WALKING", "Walk")];
+  // A real 0-minute accidental start/stop (seen 2026-12-22) must be ignored.
+  EXERCISE = [ex(`${TODAY}T03:58:00Z`, `${TODAY}T03:58:20Z`, "STRENGTH_TRAINING", "Strength training", 67), ex(`${TODAY}T18:02:00Z`, `${TODAY}T18:57:00Z`, "STRENGTH_TRAINING", "Treino de força", 118), ex(`${TODAY}T11:00:00Z`, `${TODAY}T11:20:00Z`, "WALKING", "Walk")];
   try {
     const handlers: Record<string, (a: any) => Promise<any>> = {};
     const store = memStore();
